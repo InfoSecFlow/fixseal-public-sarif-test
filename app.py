@@ -2,7 +2,7 @@ import yaml
 
 
 def load(y):
-    return yaml.load(y)
+    return yaml.safe_load(y)
 
 
 def run(expr):
