@@ -1,0 +1,75 @@
+# Starter Semgrep rules written by `fixseal init`: a small, readable set to get going. Replace or extend them; for
+# broad coverage clone the registry rules at a pinned commit in the collect job (see docs/benchmark.md).
+rules:
+- id: python-eval
+  languages:
+  - python
+  severity: ERROR
+  message: eval on dynamic input
+  pattern: eval(...)
+- id: python-exec
+  languages:
+  - python
+  severity: ERROR
+  message: exec on dynamic input
+  pattern: exec(...)
+- id: python-shell-true
+  languages:
+  - python
+  severity: ERROR
+  message: subprocess call with shell=True
+  pattern: subprocess.$F(..., shell=True, ...)
+- id: python-os-system
+  languages:
+  - python
+  severity: WARNING
+  message: os.system call
+  pattern: os.system(...)
+- id: python-pickle-loads
+  languages:
+  - python
+  severity: WARNING
+  message: pickle.loads
+  pattern: pickle.loads(...)
+- id: python-yaml-unsafe-load
+  languages:
+  - python
+  severity: ERROR
+  message: yaml.load without a safe loader (use yaml.safe_load)
+  pattern: yaml.load($X)
+  fix: yaml.safe_load($X)
+- id: python-requests-verify-false
+  languages:
+  - python
+  severity: WARNING
+  message: TLS verification disabled
+  pattern: requests.$F(..., verify=False, ...)
+- id: python-md5
+  languages:
+  - python
+  severity: INFO
+  message: weak hash md5
+  pattern: hashlib.md5(...)
+- id: python-assert-used
+  languages:
+  - python
+  severity: INFO
+  message: assert in non-test code
+  pattern: assert $X
+  paths:
+    exclude:
+    - tests/
+    - test_*.py
+    - docs/
+- id: js-eval
+  languages:
+  - javascript
+  severity: ERROR
+  message: eval of dynamic input
+  pattern: eval(...)
+- id: js-weak-hash-md5
+  languages:
+  - javascript
+  severity: WARNING
+  message: md5
+  pattern: crypto.createHash("md5")

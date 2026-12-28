@@ -1,0 +1,14 @@
+# fixseal policy. It is read from the target branch, never from a pull request.
+state_public_key: UOnasR8cv7iB9RqmvpSGnQdBNsmLBHz02miReDSoKXU=
+digest_public_key: 3X4sLR6xNN81vhBRB5rznERNfQ4shRd+LztoYaBHTWY=
+tools: [gitleaks, semgrep, osv-scanner, trivy]
+semgrep_config: .fixseal/semgrep-rules.yaml
+close_ambiguous: false
+block_on_new:          # new findings only; existing ones never block
+  min_severity: high
+  require_fix: true
+  kev: true
+sla: {critical: 7, high: 30, medium: 90}
+acceptance: {require_expiry: true, max_days: 180, warn_days: 14}
+# accepted:            # reviewed exceptions, each with a reason, an owner and an expiry
+#   - {fingerprint: <16+ hex from the PR comment>, reason: ..., by: ..., expires: 2027-01-31}
