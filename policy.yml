@@ -12,3 +12,5 @@ sla: {critical: 7, high: 30, medium: 90}
 acceptance: {require_expiry: true, max_days: 180, warn_days: 14}
 # accepted:            # reviewed exceptions, each with a reason, an owner and an expiry
 #   - {fingerprint: <16+ hex from the PR comment>, reason: ..., by: ..., expires: 2027-01-31}
+accepted:
+  - {fingerprint: e690b58ec4aad8de, reason: "no network exposure, upgrade planned", by: tester, expires: 2027-02-01}
