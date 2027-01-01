@@ -1,217 +1,49 @@
-# Two-job fixseal workflow using the released package (pinned).
-# Job 1 (collect) runs the scanners on untrusted PR content with a read-only token and no secrets.
-# Job 2 (gate) holds the key and the write token, runs only trusted code (base branch), and reads the PR tree as data.
+# Calls the reusable fixseal workflows (pinned) with a control plane. Written by `fixseal init --server`.
+# The pinned commit also fixes the fixseal release that runs. Renovate and Dependabot read the version in the comment.
+# The inner jobs lower these permissions to what each needs; collect, which runs the PR's code, has no secrets.
 name: fixseal
 on:
   pull_request:
   push:
     branches: [main]
-permissions:
-  contents: read
 # State must advance in order: runs on one ref never overlap (the newest pending run waits its turn).
 concurrency:
   group: fixseal-${{ github.ref }}
   cancel-in-progress: false
-env:
-  FIXSEAL_VERSION: "0.0.11"
+permissions:
+  contents: read
 jobs:
-  collect:
-    runs-on: ubuntu-latest
+  rules: # the organisation's rules from the dashboard; they can only make policy.yml stricter
     permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # the exact commit the gate job reads, not the merge ref (same tree for scanning and for function lookup)
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - name: Trusted policy and rules from the base branch
-        if: github.event_name == 'pull_request'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: trusted
-          persist-credentials: false
-      - name: Move the trusted checkout out of the scanned tree
-        if: github.event_name == 'pull_request'
-        run: mv trusted "$RUNNER_TEMP/trusted"
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - name: Install pinned scanners
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/bin" && cd "$RUNNER_TEMP"
-          curl -sSfL -o gl.tgz https://github.com/gitleaks/gitleaks/releases/download/v8.29.0/gitleaks_8.29.0_linux_x64.tar.gz
-          echo "39e07ad810336fd0ae80d0bd61c60d0521f628173e7583583b5df4a38738522c  gl.tgz" | sha256sum -c -
-          tar -xzf gl.tgz -C bin gitleaks
-          curl -sSfL -o bin/osv-scanner https://github.com/google/osv-scanner/releases/download/v2.8.0/osv-scanner_linux_amd64
-          echo "8ef2f8645e489d8801cfa658c6e7baca2a51e8972170a09e80bedd4ccb768494  bin/osv-scanner" | sha256sum -c -
-          chmod +x bin/osv-scanner
-          curl -sSfL -o tv.tgz https://github.com/aquasecurity/trivy/releases/download/v0.70.0/trivy_0.70.0_Linux-64bit.tar.gz
-          echo "8b4376d5d6befe5c24d503f10ff136d9e0c49f9127a4279fd110b727929a5aa9  tv.tgz" | sha256sum -c -
-          tar -xzf tv.tgz -C bin trivy
-          uv tool install semgrep==1.188.0
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - name: Collect
-        run: |
-          set -euo pipefail
-          POL=policy.yml; RULES=.fixseal/semgrep-rules.yaml
-          T="$RUNNER_TEMP/trusted"
-          if [ -f "$T/policy.yml" ]; then POL="$T/policy.yml"; RULES="$T/.fixseal/semgrep-rules.yaml"; fi
-          uvx --from "fixseal==$FIXSEAL_VERSION" fixseal collect --root . --policy "$POL" --semgrep-config "$RULES" --out "$RUNNER_TEMP/collected"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: fixseal-collected
-          path: ${{ runner.temp }}/collected
-          retention-days: 1
-  gate:
-    needs: collect
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
-    outputs:
-      ready: ${{ steps.boot.outputs.ready }}
-    permissions:
-      contents: read
-      actions: read
-      checks: write # the fixseal check run with annotations
-      pull-requests: write
-    steps:
-      - name: Trusted code (base branch on PRs, the pushed commit on main)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.sha }}
-          path: trusted
-          persist-credentials: false
-      - name: Scanned tree (read as data, never executed)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
-          path: tree
-          persist-credentials: false
-      - name: Bootstrap guard (the base branch must already contain this workflow's trusted code)
-        id: boot
-        run: |
-          if [ -f trusted/policy.yml ]; then echo ready=true >> "$GITHUB_OUTPUT"; else echo "base has no policy.yml yet: gate skipped (bootstrap)"; fi
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        if: steps.boot.outputs.ready == 'true'
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: steps.boot.outputs.ready == 'true'
-        with:
-          name: fixseal-collected
-          path: collected
-      - name: Fetch baseline state from the last successful run on main
-        if: steps.boot.outputs.ready == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          # newest state artifact written by a default-branch run (not "last successful run": the sequence tag is
-          # published before that run finishes, and a baseline older than the tag is refused as a rollback)
-          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=fixseal-state&per_page=50" --jq '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main")] | sort_by(.created_at) | last | .workflow_run.id // empty')
-          if [ -n "$id" ] && [ "$id" != "$GITHUB_RUN_ID" ]; then
-            gh run download "$id" -R "$GITHUB_REPOSITORY" -n fixseal-state -D baseline || echo "no state artifact in run $id"
-          fi
-          ls baseline 2>/dev/null || echo "no baseline: first run mode"
-      - name: Gate
-        if: steps.boot.outputs.ready == 'true'
-        env:
-          FIXSEAL_ID_KEY: ${{ secrets.FIXSEAL_ID_KEY }}
-          FIXSEAL_DIGEST_KEY: ${{ secrets.FIXSEAL_DIGEST_KEY }}
-          GITHUB_TOKEN: ${{ github.token }}
-          # the signing seed exists only in default-branch runs; PR runs verify with state_public_key from policy.yml
-          FIXSEAL_SIGNING_KEY: ${{ github.event_name == 'push' && secrets.FIXSEAL_SIGNING_KEY || '' }}
-        run: |
-          set -euo pipefail
-          mkdir -p state && [ -f baseline/state.json ] && cp baseline/state.json state/state.json || true
-          MIN_SEQ=$(uvx --from "fixseal==$FIXSEAL_VERSION" fixseal seq read --repo "$GITHUB_REPOSITORY")
-          args=(scan --root tree --inputs collected --out out --state state/state.json --policy trusted/policy.yml
-                --comment comment.md --explain --fail-on-blocked --repo "$GITHUB_REPOSITORY" --min-seq "$MIN_SEQ"
-                --report report.json --sarif-out fixseal.sarif --commit "$GITHUB_SHA" --pr "${{ github.event.pull_request.number || 0 }}")
-          [ "$GITHUB_EVENT_NAME" = push ] && args+=(--write-state --branch main --evidence evidence.json --run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")
-          uvx --from "fixseal==$FIXSEAL_VERSION" fixseal "${args[@]}"
-      # inline annotations and a summary on the PR (Files changed, Checks tab); set FIXSEAL_CHECK_RUN to false to disable
-      - name: Check run with annotations
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.boot.outputs.ready == 'true' && vars.FIXSEAL_CHECK_RUN != 'false' && hashFiles('report.json') != '' }}
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: uvx --from "fixseal==$FIXSEAL_VERSION" fixseal checkrun --report report.json --comment comment.md --repo "$GITHUB_REPOSITORY" --sha "${{ github.event.pull_request.head.sha }}"
-      # optional: set the repository variable FIXSEAL_SUGGESTIONS to true for one-click fix suggestions on new findings
-      - name: Fix suggestions
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.boot.outputs.ready == 'true' && vars.FIXSEAL_SUGGESTIONS == 'true' && hashFiles('report.json') != '' }}
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: uvx --from "fixseal==$FIXSEAL_VERSION" fixseal suggest --report report.json --collected collected --tree tree --repo "$GITHUB_REPOSITORY" --pr "${{ github.event.pull_request.number }}" --sha "${{ github.event.pull_request.head.sha }}"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && hashFiles('report.json') != '' }}
-        with:
-          name: fixseal-report
-          path: report.json
-          retention-days: 30
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ github.event_name == 'push' && hashFiles('evidence.json') != '' }}
-        with:
-          name: fixseal-evidence
-          path: evidence.json
-          retention-days: 365
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && hashFiles('fixseal.sarif') != '' }}
-        with:
-          name: fixseal-sarif
-          path: fixseal.sarif
-          retention-days: 1
-      - name: Job summary
-        if: ${{ !cancelled() && hashFiles('comment.md') != '' }}
-        run: cat comment.md >> "$GITHUB_STEP_SUMMARY"
-      # runs even when the gate exits 5 (block_on_new): the comment is what tells the author why
-      - name: Comment on the PR
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.boot.outputs.ready == 'true' && hashFiles('comment.md') != '' }}
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: uvx --from "fixseal==$FIXSEAL_VERSION" fixseal comment --file comment.md --repo "$GITHUB_REPOSITORY" --pr "${{ github.event.pull_request.number }}"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'push' && steps.boot.outputs.ready == 'true'
-        with:
-          name: fixseal-state
-          path: state/state.json
-          retention-days: 90
-  publish:
-    # Records the state sequence as a tag (rollback guard). The only job with contents: write; default branch only.
-    needs: gate
-    if: github.event_name == 'push' && needs.gate.outputs.ready == 'true'
-    runs-on: ubuntu-latest
+      id-token: write
+    uses: InfoSecFlow/fixseal/.github/workflows/fixseal-rules.yml@10964d0eb05c0bb4988cd800dc8d95e34f9aae2e # v0.0.25
+    with:
+      version: "0.0.25"
+      url: https://fixseal.infosecflow.com
+  fixseal:
+    needs: rules
+    if: ${{ !cancelled() }} # without the server the gate uses the rules of the last signed run
     permissions:
       contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: trusted
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: fixseal-state
-          path: state
-      - name: Publish the state sequence
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          seq=$(python3 -c 'import json;print(json.load(open("state/state.json"))["body"]["seq"])')
-          uvx --from "fixseal==$FIXSEAL_VERSION" fixseal seq publish --repo "$GITHUB_REPOSITORY" --seq "$seq" --sha "$GITHUB_SHA"
-  code-scanning:
-    # Optional: set the repository variable FIXSEAL_CODE_SCANNING to true to send the gate's findings to the Security
-    # tab. Code scanning is free on public repositories and a paid add-on on private ones.
-    needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.ready == 'true' && vars.FIXSEAL_CODE_SCANNING == 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ubuntu-latest
+      actions: read
+      pull-requests: write
+      checks: write
+      security-events: write
+    uses: InfoSecFlow/fixseal/.github/workflows/fixseal-reusable.yml@10964d0eb05c0bb4988cd800dc8d95e34f9aae2e # v0.0.25
+    with:
+      branch: main
+      dashboard_rules: true
+    secrets: # only these three, not every secret of the repository
+      FIXSEAL_SIGNING_KEY: ${{ secrets.FIXSEAL_SIGNING_KEY }}
+      FIXSEAL_ID_KEY: ${{ secrets.FIXSEAL_ID_KEY }}
+      FIXSEAL_DIGEST_KEY: ${{ secrets.FIXSEAL_DIGEST_KEY }}
+  push: # sends policy.yml, the signed results and pull request reports; never code or secret values
+    needs: fixseal
+    if: ${{ !cancelled() }} # a pull request that the gate blocks still sends its report
     permissions:
       contents: read
-      actions: read
-      security-events: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: fixseal-sarif
-          path: sarif
-      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
-        with:
-          sarif_file: sarif/fixseal.sarif
-          category: fixseal
+      id-token: write
+    uses: InfoSecFlow/fixseal/.github/workflows/fixseal-push.yml@10964d0eb05c0bb4988cd800dc8d95e34f9aae2e # v0.0.25
+    with:
+      version: "0.0.25"
+      url: https://fixseal.infosecflow.com
