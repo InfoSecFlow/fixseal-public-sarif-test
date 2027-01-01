@@ -16,9 +16,9 @@ jobs:
   rules: # the organisation's rules from the dashboard; they can only make policy.yml stricter
     permissions:
       id-token: write
-    uses: InfoSecFlow/fixseal/.github/workflows/fixseal-rules.yml@10964d0eb05c0bb4988cd800dc8d95e34f9aae2e # v0.0.25
+    uses: InfoSecFlow/fixseal/.github/workflows/fixseal-rules.yml@183977594de05bafda22442517385e570d64fa23 # v0.0.26
     with:
-      version: "0.0.25"
+      version: "0.0.26"
       url: https://fixseal.infosecflow.com
   fixseal:
     needs: rules
@@ -29,7 +29,7 @@ jobs:
       pull-requests: write
       checks: write
       security-events: write
-    uses: InfoSecFlow/fixseal/.github/workflows/fixseal-reusable.yml@10964d0eb05c0bb4988cd800dc8d95e34f9aae2e # v0.0.25
+    uses: InfoSecFlow/fixseal/.github/workflows/fixseal-reusable.yml@183977594de05bafda22442517385e570d64fa23 # v0.0.26
     with:
       branch: main
       dashboard_rules: true
@@ -43,7 +43,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: InfoSecFlow/fixseal/.github/workflows/fixseal-push.yml@10964d0eb05c0bb4988cd800dc8d95e34f9aae2e # v0.0.25
+    uses: InfoSecFlow/fixseal/.github/workflows/fixseal-push.yml@183977594de05bafda22442517385e570d64fa23 # v0.0.26
     with:
-      version: "0.0.25"
+      version: "0.0.26"
       url: https://fixseal.infosecflow.com
